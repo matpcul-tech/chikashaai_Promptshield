@@ -134,8 +134,8 @@ const MAX_INPUT_LENGTH = 5000;
 
 const SAMPLES = [
   { label:"Tribal Health Worker", text:"Patient James Colbert, enrollment number: 12847 and DOB is 03/15/1978. Phone is 580-555-0142. He needs a revised insulin protocol. Can you suggest a treatment plan that accounts for his family history of cardiac disease? Yakoke." },
-  { label:"HR / Employee", text:"Employee Sarah Watkins, SSN 456-78-9012, email sarah.watkins@chickasawnation.com, started 01/15/2020. Please draft a performance review." },
-  { label:"Legal / Governance", text:"Privileged communication from the Chickasaw Nation Office of General Counsel. Case CN-2026-0847 involves tribal member CHK-11293 regarding land rights in Tishomingo. Please summarize relevant federal Indian law precedents." },
+  { label:"HR / Employee", text:"Employee Sarah Watkins, SSN 456-78-9012, email sarah.watkins@example.org, started 01/15/2020. Please draft a performance review." },
+  { label:"Clinic Note", text:"Clinic note for patient Dana Example, MRN 000-482-117, DOB 07/22/1961, phone 555-010-0199, email dana.example@example.org. Follow-up visit after an A1C of 8.4. Please summarize this visit for the care team." },
   { label:"Clean Query", text:"What are the benefits of preventive health screening programs for rural communities?" },
 ];
 
@@ -253,7 +253,7 @@ function DemoTab(){
 
             {result.culturalFound.length>0&&(
               <div className="zk-box">
-                <div className="zk-title">🔒 Tenant-Keyed Tokens · Chickasaw Sovereign Terms</div>
+                <div className="zk-title">🔒 Tenant-Keyed Tokens · Protected Sovereign Terms</div>
                 {result.culturalFound.map((c,i)=>(
                   <div className="zk-row" key={i}>
                     <div className="zk-term">{c.term}</div>
@@ -362,11 +362,6 @@ function PricingTab(){
           </div>
         ))}
       </div>
-      <div className="pilot">
-        <div className="pilot-title">Chickasaw Nation — Founding Partner Pilot</div>
-        <div className="pilot-body">As the founding tribal partner, the Chickasaw Nation receives a 6-month free pilot of Shield Pro, full implementation support, and co-development rights on the Chikashshanompa' protected terms dictionary.</div>
-        <div className="pilot-by">Sovereign Shield Technologies LLC · Matthew Culwell, Founder · Enrolled Chickasaw Citizen</div>
-      </div>
     </div>
   );
 }
@@ -383,7 +378,7 @@ export default function Shield(){
           <div className="hero-badge"><div className="hero-dot" aria-hidden="true"/>TENANT-KEYED · HMAC-SHA-256 · LIVE</div>
           <h1 className="hero-title">Sovereign<br/><span>Prompt Shield</span></h1>
           <p className="hero-sub">The first AI data protection layer built for tribal governments. PII detection, tenant-keyed HMAC tokenization of cultural terms, and sovereign audit logging, owned by your Nation.</p>
-          <div className="hero-by">Built by <strong>Sovereign Shield Technologies LLC</strong> · Matthew Culwell · Enrolled Chickasaw Citizen</div>
+          <div className="hero-by">Built by <strong>Sovereign Shield Technologies LLC</strong> · Matthew Culwell, Founder</div>
         </header>
         <nav className="tabs" aria-label="Product sections">
           {TABS.map(t=>(
