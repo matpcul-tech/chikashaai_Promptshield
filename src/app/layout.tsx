@@ -2,7 +2,7 @@ import type { Metadata, Viewport } from "next";
 import "./globals.css";
 
 export const metadata: Metadata = {
-  title: "Sovereign Prompt Shield — Chikasha AI",
+  title: "Sovereign Prompt Shield | Chikasha AI",
   description: "Tenant-Keyed AI Data Protection for Tribal Governments. Built by Sovereign Shield Technologies LLC.",
 };
 
