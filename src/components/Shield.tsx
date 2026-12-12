@@ -1,5 +1,6 @@
 "use client";
-import { useState, useCallback, KeyboardEvent } from "react";
+import { useState, useCallback, useRef, KeyboardEvent } from "react";
+import { generateRestoreKeyPair, openVault, restoreText, type RestoreVault } from "@/lib/shield/vault";
 
 interface Finding { type: string; label: string; sev: string; count: number; hipaaIdentifier?: number; }
 interface TermToken { token: string; count: number; }
@@ -17,6 +18,8 @@ interface ScanResult {
   tenantId: string;
   isDemo: boolean;
   audit: "written" | "not_configured" | "failed";
+  vault: RestoreVault | null;
+  restore: "sealed" | "not_configured" | "nothing_to_restore";
   shieldVersion: string;
   timestamp: string;
 }
@@ -85,6 +88,15 @@ body{background:#07101f;font-family:'Outfit',sans-serif;color:#eef2f8;min-height
 .sanitized-box{margin-top:14px;padding:14px;background:rgba(74,222,128,.05);border:1px solid rgba(74,222,128,.18);border-radius:12px}
 .sanitized-lbl{font-family:'DM Mono',monospace;font-size:9px;color:#4ade80;text-transform:uppercase;letter-spacing:.12em;margin-bottom:8px}
 .sanitized-text{font-size:12px;color:#eef2f8;line-height:1.6;font-family:'DM Mono',monospace;word-break:break-word}
+.restore-box{margin-top:14px;padding:14px 16px;background:rgba(212,168,67,.06);border:1px solid rgba(212,168,67,.25);border-radius:12px}
+.restore-lbl{font-family:'DM Mono',monospace;font-size:10px;color:#d4a843;text-transform:uppercase;letter-spacing:.12em;margin-bottom:8px}
+.restore-note{font-size:11px;color:#7a9bbf;line-height:1.6;margin-bottom:10px}
+.restore-input{min-height:90px;font-family:'DM Mono',monospace;font-size:12px;border-color:rgba(212,168,67,.25)}
+.restore-input:focus{border-color:rgba(212,168,67,.5)}
+.btn-gold{padding:10px 18px;border-radius:12px;border:none;background:linear-gradient(135deg,#d4a843,#b88a2a);color:#07101f;font-size:12px;font-weight:700;cursor:pointer;font-family:'Outfit',sans-serif;margin-top:10px}
+.btn-gold:disabled{opacity:.5;cursor:not-allowed}
+.restore-out{margin-top:12px;padding:12px;background:rgba(255,255,255,.05);border:1px solid rgba(212,168,67,.2);border-radius:10px;font-size:12px;line-height:1.6;color:#eef2f8;word-break:break-word;white-space:pre-wrap}
+.restore-meta{font-family:'DM Mono',monospace;font-size:10px;color:#d4a843;margin-top:8px}
 .meter-wrap{margin-top:14px}
 .meter-row{display:flex;justify-content:space-between;font-size:11px;margin-bottom:5px;color:#7a9bbf}
 .meter-bg{height:8px;background:rgba(255,255,255,.06);border-radius:4px;overflow:hidden}
@@ -150,20 +162,34 @@ function DemoTab(){
   const [result,setResult]=useState<ScanResult|null>(null);
   const [loading,setLoading]=useState(false);
   const [error,setError]=useState<string|null>(null);
+  // The second end. This device makes the restore key pair. The public half
+  // goes to the Shield with each scan. The private half stays in this page's
+  // memory, cannot be exported, and is gone when the page closes.
+  const keyPair=useRef<Awaited<ReturnType<typeof generateRestoreKeyPair>>|null>(null);
+  const [reply,setReply]=useState("");
+  const [restored,setRestored]=useState<{text:string;restored:number;unknown:number}|null>(null);
+  const [restoreError,setRestoreError]=useState<string|null>(null);
 
   const scan=useCallback(async()=>{
     if(!text.trim()||loading)return;
     setLoading(true);
     setResult(null);
     setError(null);
+    setRestored(null);
+    setRestoreError(null);
     try{
+      if(!keyPair.current){
+        try{keyPair.current=await generateRestoreKeyPair();}catch{keyPair.current=null;}
+      }
       const res=await fetch("/api/scan",{method:"POST",headers:{
         "Content-Type":"application/json",
         "x-tenant-id":process.env.NEXT_PUBLIC_SHIELD_TENANT_ID||"demo",
         "Authorization":`Bearer ${process.env.NEXT_PUBLIC_SHIELD_TENANT_KEY||""}`,
-      },body:JSON.stringify({text})});
+      },body:JSON.stringify({text,restorePublicKey:keyPair.current?.publicJwk})});
       if(!res.ok) throw new Error(`Scan failed (${res.status})`);
-      setResult(await res.json());
+      const data:ScanResult=await res.json();
+      setResult(data);
+      setReply(data.sanitized??"");
     }catch(err){
       setError(err instanceof Error?err.message:"Scan failed. Please try again.");
     }finally{
@@ -175,7 +201,19 @@ function DemoTab(){
     if((e.ctrlKey||e.metaKey)&&e.key==="Enter"){e.preventDefault();scan();}
   },[scan]);
 
-  const reset=(t?:string)=>{setText(t??"");setResult(null);setError(null);};
+  const restore=useCallback(async()=>{
+    if(!result?.vault||!keyPair.current)return;
+    setRestoreError(null);
+    try{
+      const pairs=await openVault(result.vault,keyPair.current.privateKey);
+      setRestored(restoreText(reply,pairs));
+    }catch{
+      setRestored(null);
+      setRestoreError("This device does not hold the key for that vault. Scan again to restore.");
+    }
+  },[result,reply]);
+
+  const reset=(t?:string)=>{setText(t??"");setResult(null);setError(null);setRestored(null);setRestoreError(null);setReply("");};
 
   return(
     <div className="wrap">
@@ -189,7 +227,7 @@ function DemoTab(){
           value={text}
           maxLength={MAX_INPUT_LENGTH}
           aria-label="Text to scan for sensitive data"
-          onChange={e=>{setText(e.target.value);setResult(null);setError(null);}}
+          onChange={e=>{setText(e.target.value);setResult(null);setError(null);setRestored(null);setRestoreError(null);}}
           onKeyDown={handleKeyDown}
         />
         {result&&(
@@ -282,6 +320,34 @@ function DemoTab(){
               </div>
             )}
 
+            {result.action==="TOKENIZED"&&result.restore==="sealed"&&result.vault&&(
+              <div className="restore-box">
+                <div className="restore-lbl">🔑 Second End · Restore On This Device</div>
+                <div className="restore-note">The Shield sealed {result.vault.count} original value{result.vault.count!==1?"s":""} in a vault using this device&apos;s public key (the lock, ID {result.vault.keyId}). The private key was made in this browser, never left it, and is gone when you close the page. The Shield cannot open the vault. Paste an AI system&apos;s answer below, tokens and all, and this device puts the originals back.</div>
+                <textarea
+                  className="textarea restore-input"
+                  value={reply}
+                  aria-label="Tokenized text to restore"
+                  onChange={e=>{setReply(e.target.value);setRestored(null);}}
+                />
+                <button className="btn-gold" onClick={restore} disabled={!reply.trim()}>🔑 Restore Originals</button>
+                {restoreError&&<div className="restore-meta" role="alert" style={{color:"#e8526e"}}>{restoreError}</div>}
+                {restored&&(
+                  <div role="status">
+                    <div className="restore-out">{restored.text}</div>
+                    <div className="restore-meta">{restored.restored} TOKEN{restored.restored!==1?"S":""} RESTORED ON THIS DEVICE{restored.unknown>0?` · ${restored.unknown} NOT IN THIS VAULT, LEFT AS IS`:""}</div>
+                  </div>
+                )}
+              </div>
+            )}
+
+            {result.action==="TOKENIZED"&&result.restore==="not_configured"&&(
+              <div className="restore-box">
+                <div className="restore-lbl">🔑 Second End · Not Set Up</div>
+                <div className="restore-note" style={{marginBottom:0}}>No restore public key is on file for this tenant, so no vault was sealed and these tokens cannot be turned back.</div>
+              </div>
+            )}
+
             <div className="scan-footer">
               <div className="scan-footer-l">{result.isDemo?"HOSTED DEMO":"TENANT "+result.tenantId} · {new Date(result.timestamp).toLocaleTimeString()} · Shield v{result.shieldVersion}</div>
               <div className="scan-footer-r">{result.audit==="written"?"AUDIT RECORD WRITTEN":result.audit==="failed"?"AUDIT WRITE FAILED":"AUDIT STORE NOT CONFIGURED"}</div>
@@ -304,8 +370,10 @@ function HowTab(){
           {title:"2. Find protected terms",body:"The text is checked against the tenant's own dictionary: language terms, ceremonial words, family or place names, program names. The community decides what is on the list. Longer phrases are matched before the words inside them, and only whole words match."},
           {title:"3. Find identifiers",body:"Patterns look for names with a title, known names supplied by the calling app, phone and fax numbers, email and street addresses, Social Security numbers, dates of birth, tribal and enrollment IDs, medical record and health plan numbers, account, license and device numbers, dates, ZIP codes and IP addresses. Sixteen of the eighteen HIPAA identifier types have a pattern. Patterns can miss things, so this is not full de-identification."},
           {title:"4. Block or tokenize",body:"If the text holds a critical identifier, the tenant's policy decides: stop the request, or replace the value. Everything else that was found is replaced with a token made by HMAC-SHA-256 with the tenant's secret. 'Pashofa' becomes something like [SOVEREIGN_2c36ab9f41d0e7b2]. The same value always gives the same token for one tenant and a different token for any other."},
-          {title:"5. Return the tokenized text",body:"The response holds the tokenized text plus categories and counts. It never holds an original value or a list of which value became which token. Your app or gateway then sends the tokenized text to the AI system you choose."},
-          {title:"6. Write the audit record",body:"When an audit store is connected, each scan writes one append-only row: tenant, time, decision, and the categories found with counts. The row never contains the text. Every scan response says whether a record was written."},
+          {title:"5. Return the tokenized text",body:"The response holds the tokenized text plus categories and counts. It never holds an original value or a readable list of which value became which token. Your app or gateway then sends the tokenized text to the AI system you choose."},
+          {title:"6. Seal the way back",body:"The tenant owns a key pair. The Shield holds only the public half, the lock. With it the Shield seals the list of which token stands for which original into a vault and returns the vault with the tokenized text. The Shield cannot open what it just sealed."},
+          {title:"7. Restore on the tenant's side",body:"When the AI system answers, the tenant opens the vault with the private half, the key, and the originals go back into the answer. That key stays on a tenant device or the tenant's own node and is never sent to the Shield. In this demo your browser makes the key pair and forgets it when you close the page."},
+          {title:"8. Write the audit record",body:"When an audit store is connected, each scan writes one append-only row: tenant, time, decision, and the categories found with counts. The row never contains the text. Every scan response says whether a record was written."},
         ].map((s,i)=>(
           <div className="step" key={i}>
             <div className="step-num" aria-hidden="true">{i+1}</div>
@@ -382,7 +450,7 @@ export default function Shield(){
   const [tab,setTab]=useState("demo");
   return(
     <>
-      <style>{CSS}</style>
+      <style dangerouslySetInnerHTML={{__html:CSS}}/>
       <div className="page">
         <header className="hero">
           <div className="hero-badge"><div className="hero-dot" aria-hidden="true"/>TENANT-KEYED · HMAC-SHA-256 · DEMO</div>

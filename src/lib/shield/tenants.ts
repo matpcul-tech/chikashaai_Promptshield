@@ -20,6 +20,12 @@ export interface TenantConfig {
   demo?: boolean;
   /** "block" refuses text holding a critical identifier. "tokenize" replaces it. */
   criticalPolicy?: CriticalPolicy;
+  /**
+   * The tenant's restore PUBLIC key (RSA-OAEP, JWK). The Shield uses it to
+   * seal the token-to-original pairs of each scan. Only the matching private
+   * key, which the tenant keeps and the Shield never sees, can open them.
+   */
+  restorePublicKey?: JsonWebKey;
 }
 
 export type TenantLookup =

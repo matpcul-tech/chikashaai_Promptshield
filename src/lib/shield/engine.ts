@@ -10,8 +10,13 @@
  *
  * Every span is replaced with a token derived from HMAC-SHA-256 keyed by the
  * tenant secret. The same value always gives the same token for one tenant,
- * and a different token for any other tenant. Nothing in the result carries
- * an original value or a value-to-token mapping.
+ * and a different token for any other tenant. The result of runShield carries
+ * no original value and no value-to-token mapping.
+ *
+ * runShieldWithPairs also hands back the token-to-original pairs, for one
+ * purpose only: so the caller can seal them at once under the tenant's restore
+ * public key (see vault.ts). The pairs must never be logged, stored in the
+ * clear, or returned to a client.
  *
  * Pure and runtime neutral: Web Crypto only, so it runs on the Edge runtime
  * and on Node 20 or later. No network, no storage.
@@ -19,7 +24,7 @@
 
 import { HEALTH_TERMS, RULES, type Normalizer, type Severity } from "./patterns";
 
-export const SHIELD_VERSION = "3.0.0";
+export const SHIELD_VERSION = "3.1.0";
 
 /** What to do when a CRITICAL identifier (SSN, DOB, tribal ID, MRN, plan ID) is present. */
 export type CriticalPolicy = "block" | "tokenize";
@@ -208,11 +213,31 @@ function expandKnownNames(names: unknown): Array<{ literal: string; keyInput: st
   return out.sort((a, b) => b.literal.length - a.literal.length);
 }
 
+/** One token and the original text it replaced, exactly as first written. */
+export type RestorePair = [token: string, original: string];
+
 export async function runShield(
   text: string,
   config: ShieldConfig,
   options: ShieldOptions = {},
 ): Promise<ShieldResult> {
+  return (await shieldCore(text, config, options)).result;
+}
+
+/** As runShield, plus the pairs needed to build a sealed restore vault. */
+export async function runShieldWithPairs(
+  text: string,
+  config: ShieldConfig,
+  options: ShieldOptions = {},
+): Promise<{ result: ShieldResult; pairs: RestorePair[] }> {
+  return shieldCore(text, config, options);
+}
+
+async function shieldCore(
+  text: string,
+  config: ShieldConfig,
+  options: ShieldOptions,
+): Promise<{ result: ShieldResult; pairs: RestorePair[] }> {
   if (typeof config.secret !== "string" || config.secret.length < MIN_SECRET_LENGTH) {
     throw new Error("Shield secret is missing or too short");
   }
@@ -302,7 +327,7 @@ export async function runShield(
 
   const policy: CriticalPolicy = config.criticalPolicy === "tokenize" ? "tokenize" : "block";
   if (criticalCount > 0 && policy === "block") {
-    return { action: "BLOCKED", sanitized: null, terms: [], ...base };
+    return { result: { action: "BLOCKED", sanitized: null, terms: [], ...base }, pairs: [] };
   }
 
   // Tokenize. One HMAC per distinct value.
@@ -321,8 +346,10 @@ export async function runShield(
   let out = "";
   let cursor = 0;
   const termCounts = new Map<string, number>();
+  const originals = new Map<string, string>();
   for (const s of spans) {
     const token = await tokenFor(s);
+    if (!originals.has(token)) originals.set(token, text.slice(s.start, s.end));
     out += text.slice(cursor, s.start) + token;
     cursor = s.end;
     if (s.kind === "term") termCounts.set(token, (termCounts.get(token) || 0) + 1);
@@ -330,9 +357,12 @@ export async function runShield(
   out += text.slice(cursor);
 
   return {
-    action: isClean ? "CLEAN" : "TOKENIZED",
-    sanitized: out,
-    terms: Array.from(termCounts, ([token, count]) => ({ token, count })),
-    ...base,
+    result: {
+      action: isClean ? "CLEAN" : "TOKENIZED",
+      sanitized: out,
+      terms: Array.from(termCounts, ([token, count]) => ({ token, count })),
+      ...base,
+    },
+    pairs: Array.from(originals),
   };
 }

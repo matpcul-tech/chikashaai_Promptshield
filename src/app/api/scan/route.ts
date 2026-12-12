@@ -1,7 +1,8 @@
 import { NextRequest, NextResponse } from "next/server";
 import { requestContext, writeAudit } from "@/lib/shield/audit";
-import { dictionaryFingerprint, runShield, SHIELD_VERSION } from "@/lib/shield/engine";
+import { dictionaryFingerprint, runShieldWithPairs, SHIELD_VERSION } from "@/lib/shield/engine";
 import { authenticateTenant, criticalPolicyFor, loadTenants } from "@/lib/shield/tenants";
+import { isRestorePublicKey, sealVault, type RestoreStatus, type RestoreVault } from "@/lib/shield/vault";
 
 export const runtime = "edge";
 
@@ -35,11 +36,30 @@ export async function POST(req: NextRequest) {
       ? body.knownNames.filter((n: unknown): n is string => typeof n === "string")
       : [];
 
-    const result = await runShield(
+    const { result, pairs } = await runShieldWithPairs(
       text,
       { secret: tenant.secret, terms: tenant.terms, criticalPolicy: criticalPolicyFor(tenant) },
       { knownNames },
     );
+
+    // The second end. Seal the token-to-original pairs under the tenant's
+    // restore public key. A real tenant's key comes only from its own record.
+    // A demo tenant may send a public key made in the visitor's browser.
+    const restoreKey = isRestorePublicKey(tenant.restorePublicKey)
+      ? tenant.restorePublicKey
+      : tenant.demo === true && isRestorePublicKey(body.restorePublicKey)
+        ? (body.restorePublicKey as JsonWebKey)
+        : null;
+    let vault: RestoreVault | null = null;
+    let restore: RestoreStatus = "nothing_to_restore";
+    if (pairs.length > 0) {
+      if (restoreKey) {
+        vault = await sealVault(pairs, restoreKey);
+        restore = "sealed";
+      } else {
+        restore = "not_configured";
+      }
+    }
 
     const categories: Record<string, number> = {};
     for (const f of result.findings) categories[f.type] = f.count;
@@ -58,10 +78,13 @@ export async function POST(req: NextRequest) {
       userAgent: ctx.userAgent,
     });
 
-    // The response carries the tokenized text, categories and counts.
-    // It never carries an original value or a value-to-token mapping.
+    // The response carries the tokenized text, categories and counts, and the
+    // sealed vault when there is one. It never carries an original value or a
+    // readable value-to-token mapping. The Shield cannot open the vault.
     return NextResponse.json({
       ...result,
+      vault,
+      restore,
       tenantId,
       isDemo: tenant.demo === true,
       audit,
