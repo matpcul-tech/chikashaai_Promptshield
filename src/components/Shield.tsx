@@ -1,12 +1,13 @@
 "use client";
 import { useState, useCallback, KeyboardEvent } from "react";
 
-interface Finding { label: string; sev: string; count: number; examples: string[]; }
-interface CulturalTerm { term: string; token: string; }
+interface Finding { type: string; label: string; sev: string; count: number; hipaaIdentifier?: number; }
+interface TermToken { token: string; count: number; }
 interface ScanResult {
-  sanitized: string;
+  action: "CLEAN" | "TOKENIZED" | "BLOCKED";
+  sanitized: string | null;
   findings: Finding[];
-  culturalFound: CulturalTerm[];
+  terms: TermToken[];
   healthFound: string[];
   riskScore: number;
   riskLevel: string;
@@ -15,6 +16,8 @@ interface ScanResult {
   criticalCount: number;
   tenantId: string;
   isDemo: boolean;
+  audit: "written" | "not_configured" | "failed";
+  shieldVersion: string;
   timestamp: string;
 }
 
@@ -178,7 +181,7 @@ function DemoTab(){
     <div className="wrap">
       <div className="card">
         <div className="card-title">Live Prompt Shield Demo</div>
-        <div className="card-sub">Paste any text. The Shield scans for PII, then replaces protected cultural terms with HMAC tokens keyed to your tenant's own secret. Nothing reaches commercial AI servers in readable form.</div>
+        <div className="card-sub">Paste any text. The Shield replaces the identifiers it detects and your protected terms with tokens keyed to the tenant's own secret, so the text can go on to an AI system without them. This demo sends what you type to the Shield server for scanning, so use made-up details.</div>
         <div className="lbl">Enter text to protect</div>
         <textarea
           className="textarea"
@@ -192,8 +195,8 @@ function DemoTab(){
         {result&&(
           <div className="counters" role="status" aria-label="Scan summary">
             <div className="counter"><div className="counter-val" style={{color:result.totalFindings>0?"#e8526e":"#4ade80"}}>{result.totalFindings}</div><div className="counter-lbl">Total Findings</div></div>
-            <div className="counter"><div className="counter-val" style={{color:result.criticalCount>0?"#e8526e":"#4ade80"}}>{result.criticalCount}</div><div className="counter-lbl">Critical (PII)</div></div>
-            <div className="counter"><div className="counter-val" style={{color:result.culturalFound.length>0?"#00d4b8":"#7a9bbf"}}>{result.culturalFound.length}</div><div className="counter-lbl">Cultural Terms</div></div>
+            <div className="counter"><div className="counter-val" style={{color:result.criticalCount>0?"#e8526e":"#4ade80"}}>{result.criticalCount}</div><div className="counter-lbl">Critical Identifiers</div></div>
+            <div className="counter"><div className="counter-val" style={{color:result.terms.length>0?"#00d4b8":"#7a9bbf"}}>{result.terms.length}</div><div className="counter-lbl">Protected Terms</div></div>
             <div className="counter"><div className="counter-val" style={{color:result.healthFound.length>0?"#d4a843":"#7a9bbf"}}>{result.healthFound.length}</div><div className="counter-lbl">Health Terms</div></div>
           </div>
         )}
@@ -206,7 +209,7 @@ function DemoTab(){
         </div>
       </div>
 
-      {loading&&<div className="loading" role="status" aria-live="polite">🛡 Scanning and tokenizing sovereign terms…</div>}
+      {loading&&<div className="loading" role="status" aria-live="polite">🛡 Scanning and tokenizing…</div>}
 
       {error&&(
         <div className="error-box" role="alert">
@@ -218,15 +221,15 @@ function DemoTab(){
       {result&&!loading&&(
         <div className="result" role="region" aria-label="Scan results">
           <div className="result-hdr">
-            <div className="result-title">{result.isClean?"✅ Clean — No Sensitive Data Detected":`⚠️ ${result.findings.length} Issue Type${result.findings.length!==1?"s":""} Detected`}</div>
+            <div className="result-title">{result.action==="BLOCKED"?"⛔ Blocked: Critical Identifier Found":result.isClean?"✅ Nothing Detected":`⚠️ ${result.findings.length} Identifier Type${result.findings.length!==1?"s":""} Detected`}</div>
             <div className={rbClass(result.isClean?"OK":result.riskLevel)}>{result.isClean?"CLEAN":result.riskLevel} · {result.riskScore}/100</div>
           </div>
           <div className="result-body">
-            {result.isClean&&result.culturalFound.length===0?(
+            {result.isClean?(
               <div className="clean-state">
                 <div className="clean-icon">🛡️</div>
-                <div className="clean-title">Safe to Transmit</div>
-                <div className="clean-body">No PII, health data, or tribal identifiers detected. This query can be sent to any AI system without data sovereignty risk.</div>
+                <div className="clean-title">Nothing Detected</div>
+                <div className="clean-body">The Shield&apos;s patterns and this tenant&apos;s dictionary found nothing to replace. Pattern matching can miss things, so read the text before you send it anywhere.</div>
               </div>
             ):(
               <>
@@ -235,14 +238,13 @@ function DemoTab(){
                     <div className="finding-dot" style={{background:sevColor(f.sev)}} aria-hidden="true"/>
                     <div>
                       <div className="finding-label">{f.label}</div>
-                      <div className="finding-meta">{f.count} instance{f.count!==1?"s":""} · Severity: {f.sev}</div>
-                      {f.examples.map((ex,j)=><div key={j} className="finding-ex">{ex}</div>)}
+                      <div className="finding-meta">{f.count} instance{f.count!==1?"s":""} · Severity: {f.sev}{typeof f.hipaaIdentifier==="number"?` · HIPAA identifier type ${f.hipaaIdentifier}`:""}</div>
                     </div>
                   </div>
                 ))}
                 {result.findings.length>0&&(
                   <div className="meter-wrap" aria-label={`Risk score: ${result.riskScore} out of 100`}>
-                    <div className="meter-row"><span>Risk Score</span><span style={{color:sevColor(result.riskLevel)}}>{result.riskScore}/100 — {result.riskLevel}</span></div>
+                    <div className="meter-row"><span>Risk Score</span><span style={{color:sevColor(result.riskLevel)}}>{result.riskScore}/100 · {result.riskLevel}</span></div>
                     <div className="meter-bg" role="progressbar" aria-valuenow={result.riskScore} aria-valuemin={0} aria-valuemax={100}>
                       <div className="meter-fill" style={{width:`${result.riskScore}%`,background:`linear-gradient(90deg,${sevColor(result.riskLevel)},${sevColor(result.riskLevel)}88)`}}/>
                     </div>
@@ -251,31 +253,38 @@ function DemoTab(){
               </>
             )}
 
-            {result.culturalFound.length>0&&(
+            {result.terms.length>0&&(
               <div className="zk-box">
-                <div className="zk-title">🔒 Tenant-Keyed Tokens · Protected Sovereign Terms</div>
-                {result.culturalFound.map((c,i)=>(
+                <div className="zk-title">🔒 Tenant-Keyed Tokens · Protected Terms</div>
+                {result.terms.map((c,i)=>(
                   <div className="zk-row" key={i}>
-                    <div className="zk-term">{c.term}</div>
-                    <div className="zk-arrow" aria-hidden="true">→</div>
                     <div className="zk-token">{c.token}</div>
+                    <div className="zk-arrow" aria-hidden="true">×</div>
+                    <div className="zk-term">{c.count}</div>
                   </div>
                 ))}
-                <div className="zk-note">Each protected term is replaced with an HMAC-SHA-256 token keyed by the Nation's own secret. That secret is held by the Nation and used by no other tenant, so the token is meaningless downstream without that key.</div>
+                <div className="zk-note">Each protected term is replaced with an HMAC-SHA-256 token keyed by this tenant&apos;s secret. No other tenant shares that secret, and the response never lists which term became which token. In this hosted demo the secret is stored by Sovereign Shield. In an on-premises deployment the Nation holds it.</div>
               </div>
             )}
 
-            {!result.isClean&&(
+            {result.action==="BLOCKED"&&(
               <div className="sanitized-box">
-                <div className="sanitized-lbl">✅ Shield Output — Safe to Transmit</div>
+                <div className="sanitized-lbl">⛔ Not Forwarded</div>
+                <div className="sanitized-text">This text holds a critical identifier, such as a Social Security number, date of birth, tribal ID, medical record number or health plan ID. This tenant&apos;s policy is to stop the request so nothing is sent on. Remove that detail and try again.</div>
+              </div>
+            )}
+
+            {result.action==="TOKENIZED"&&result.sanitized&&(
+              <div className="sanitized-box">
+                <div className="sanitized-lbl">✅ Shield Output</div>
                 <div className="sanitized-text">{result.sanitized}</div>
-                <div style={{fontSize:10,color:"#4ade80",marginTop:8,fontFamily:"'DM Mono',monospace"}}>All sensitive data replaced with protected tokens. Original data never leaves your network.</div>
+                <div style={{fontSize:10,color:"#4ade80",marginTop:8,fontFamily:"'DM Mono',monospace"}}>Detected identifiers and protected terms are replaced with tokens. This is pattern matching, not full de-identification, so review before sending.</div>
               </div>
             )}
 
             <div className="scan-footer">
-              <div className="scan-footer-l">TRACE FIBER SOVEREIGN · {new Date(result.timestamp).toLocaleTimeString()} · Shield v2.0</div>
-              <div className="scan-footer-r">DATA ON-NATION ✓</div>
+              <div className="scan-footer-l">{result.isDemo?"HOSTED DEMO":"TENANT "+result.tenantId} · {new Date(result.timestamp).toLocaleTimeString()} · Shield v{result.shieldVersion}</div>
+              <div className="scan-footer-r">{result.audit==="written"?"AUDIT RECORD WRITTEN":result.audit==="failed"?"AUDIT WRITE FAILED":"AUDIT STORE NOT CONFIGURED"}</div>
             </div>
           </div>
         </div>
@@ -288,18 +297,19 @@ function HowTab(){
   return(
     <div className="wrap">
       <div className="card">
-        <div className="card-title">Two-Layer Sovereign Tokenization Architecture</div>
-        <div className="card-sub">Every AI interaction on tribal devices currently sends unprotected data to commercial servers. The Shield closes that gap on Day 1.</div>
+        <div className="card-title">How the Shield Works</div>
+        <div className="card-sub">Staff are already typing sensitive details into commercial AI tools. The Shield sits in front of those tools and replaces what it detects before the text goes any further.</div>
         {[
-          {title:"Layer 1 - Sovereign Edge (Tenant-Keyed Tokenization)",body:"Protected cultural terms are replaced with HMAC-SHA-256 tokens keyed by the Nation's own tenant secret, so tokenization happens before the prompt reaches any AI system. 'Pashofa' becomes [SOVEREIGN_2c36ab9f41d0e7b2]. Without the Nation's key, the token cannot be linked back to the original term."},
-          {title:"Layer 2 — Server Scan (PII Interception)",body:"The prompt passes through a sovereign server scan detecting SSNs, phone numbers, DOBs, medical record numbers, tribal enrollment IDs, and sensitive health conditions — all replaced with protected tokens before any AI system sees the query."},
-          {title:"Audit Logging — Sovereign Infrastructure",body:"Every interaction is timestamped with a complete audit trail. This log stays on Nation-owned infrastructure and never leaves tribal jurisdiction."},
-          {title:"Routing — Approved AI Only",body:"The sanitized, tokenized query is routed only to AI systems approved by the Nation's IT policy. Phase 2 routes to the Chikasha Foundational Model on Trace Fiber — eliminating external AI dependency entirely."},
-          {title:"Response Return — Clean",body:"The AI response returns through the Shield. The end user gets a complete useful response. The AI never saw the sensitive data. Sovereignty maintained at every step."},
+          {title:"1. Authenticate the tenant",body:"Every request carries a tenant ID and that tenant's API key. A request without the right key gets nothing back. If no tenant is configured, the Shield refuses to run. There is no default or shared key."},
+          {title:"2. Find protected terms",body:"The text is checked against the tenant's own dictionary: language terms, ceremonial words, family or place names, program names. The community decides what is on the list. Longer phrases are matched before the words inside them, and only whole words match."},
+          {title:"3. Find identifiers",body:"Patterns look for names with a title, known names supplied by the calling app, phone and fax numbers, email and street addresses, Social Security numbers, dates of birth, tribal and enrollment IDs, medical record and health plan numbers, account, license and device numbers, dates, ZIP codes and IP addresses. Sixteen of the eighteen HIPAA identifier types have a pattern. Patterns can miss things, so this is not full de-identification."},
+          {title:"4. Block or tokenize",body:"If the text holds a critical identifier, the tenant's policy decides: stop the request, or replace the value. Everything else that was found is replaced with a token made by HMAC-SHA-256 with the tenant's secret. 'Pashofa' becomes something like [SOVEREIGN_2c36ab9f41d0e7b2]. The same value always gives the same token for one tenant and a different token for any other."},
+          {title:"5. Return the tokenized text",body:"The response holds the tokenized text plus categories and counts. It never holds an original value or a list of which value became which token. Your app or gateway then sends the tokenized text to the AI system you choose."},
+          {title:"6. Write the audit record",body:"When an audit store is connected, each scan writes one append-only row: tenant, time, decision, and the categories found with counts. The row never contains the text. Every scan response says whether a record was written."},
         ].map((s,i)=>(
           <div className="step" key={i}>
             <div className="step-num" aria-hidden="true">{i+1}</div>
-            <div><div className="step-title">{s.title}</div><div className="step-body">{s.body}</div></div>
+            <div><div className="step-title">{s.title.replace(/^\d+\.\s/,"")}</div><div className="step-body">{s.body}</div></div>
           </div>
         ))}
       </div>
@@ -311,23 +321,23 @@ function ComplianceTab(){
   return(
     <div className="wrap">
       <div className="stat-grid">
-        {[{val:"574",lbl:"Federally Recognized Tribes — All Eligible",c:"#00d4b8"},{val:"100%",lbl:"Data Stays on Sovereign Infrastructure",c:"#4ade80"},{val:"0",lbl:"Commercial AI Servers Receive Sensitive Data",c:"#4ade80"},{val:"AES-256",lbl:"Encryption Standard Throughout",c:"#8060cc"}].map((s,i)=>(
+        {[{val:"16 of 18",lbl:"HIPAA identifier types with a text pattern",c:"#00d4b8"},{val:"1",lbl:"Secret per tenant, never shared between tenants",c:"#4ade80"},{val:"0",lbl:"Original values in a scan response",c:"#4ade80"},{val:"HMAC-SHA-256",lbl:"Keyed hash behind every token",c:"#8060cc"}].map((s,i)=>(
           <div className="stat" key={i}><div className="stat-val" style={{color:s.c}}>{s.val}</div><div className="stat-lbl">{s.lbl}</div></div>
         ))}
       </div>
       <div className="card">
-        <div className="card-title">Compliance Framework</div>
-        <div className="card-sub">Designed to meet or exceed standards relevant to tribal government AI use.</div>
+        <div className="card-title">What the Shield Does and Does Not Do</div>
+        <div className="card-sub">A plain account of the current build. Nothing here is a certification.</div>
         <div className="comp-grid">
           {[
-            {icon:"🏥",name:"HIPAA Adjacent",status:"Health data detected & stripped"},
-            {icon:"🛡",name:"CARE Principles",status:"Indigenous data sovereignty enforced"},
-            {icon:"⚖️",name:"Tribal Data Sovereignty Act",status:"All data in tribal jurisdiction"},
-            {icon:"🔒",name:"Sovereign Term Dictionary",status:"Each Nation controls its own protected terms"},
-            {icon:"📋",name:"AILT Governance",status:"Adaptive Inclusive Leadership Theory"},
-            {icon:"🌐",name:"NTIA Tribal Broadband",status:"Aligned with Trace Fiber awards"},
-            {icon:"🔐",name:"HMAC-SHA-256 Tokenization",status:"Per-tenant keys, no shared secret"},
-            {icon:"📊",name:"Audit Trail",status:"Complete timestamped log"},
+            {icon:"🏥",name:"HIPAA-aligned",status:"Pattern-based screening. Not a certification and not full de-identification"},
+            {icon:"🛡",name:"CARE Principles",status:"Built around a community's authority over its own terms"},
+            {icon:"🔒",name:"Protected Terms Dictionary",status:"Each tenant controls its own list"},
+            {icon:"🔐",name:"Tenant-Keyed Tokens",status:"One HMAC secret per tenant, no shared key"},
+            {icon:"⛔",name:"Critical Identifier Policy",status:"Block or tokenize, set per tenant"},
+            {icon:"📊",name:"Audit Record",status:"Append-only row per scan when an audit store is connected"},
+            {icon:"🏠",name:"Where the Secret Lives",status:"With Sovereign Shield when hosted. With the Nation when run on its own hardware"},
+            {icon:"🧪",name:"Independent Review",status:"Not yet done. Required before any live personal data"},
           ].map((c,i)=>(
             <div className="comp-item" key={i}>
               <div className="comp-icon" aria-hidden="true">{c.icon}</div>
@@ -344,14 +354,14 @@ function PricingTab(){
   return(
     <div className="wrap">
       <div style={{textAlign:"center",marginBottom:28}}>
-        <div style={{fontFamily:"'Playfair Display',serif",fontSize:26,fontWeight:700,marginBottom:8}}>Tribal Licensing</div>
-        <div style={{fontSize:14,color:"#7a9bbf",maxWidth:480,margin:"0 auto",lineHeight:1.7}}>Licensed to tribal governments, tribal enterprises, and IHS facilities. Your data never leaves your infrastructure.</div>
+        <div style={{fontFamily:"'Playfair Display',serif",fontSize:26,fontWeight:700,marginBottom:8}}>Licensing</div>
+        <div style={{fontSize:14,color:"#7a9bbf",maxWidth:480,margin:"0 auto",lineHeight:1.7}}>For tribal governments, tribal enterprises and community health centers. Indicative annual pricing, confirmed in writing for each engagement.</div>
       </div>
       <div className="price-grid">
         {[
-          {tier:"Starter",name:"Shield Basic",amount:"$2,000",period:"/month per organization",featured:false,features:["Up to 500 tribal devices","PII detection & stripping","Monthly audit reports","Email support","Standard compliance docs"]},
-          {tier:"Most Popular",name:"Shield Pro",amount:"$5,000",period:"/month per organization",featured:true,features:["Unlimited tribal devices","Tenant-keyed term tokenization","Real-time audit dashboard","Priority support + quarterly review","Custom protected terms dictionary","HIPAA documentation package"]},
-          {tier:"Enterprise",name:"Shield Sovereign",amount:"Custom",period:"annual contract",featured:false,features:["Multi-tribe deployment","On-premises installation option","CFM integration ready","Dedicated implementation team","Full AILT governance package","White-label for tribal tech resale"]},
+          {tier:"Foundation",name:"Shield Foundation",amount:"$24,000 to $30,000",period:"per year, per organization",featured:false,features:["Hosted Shield service","Identifier detection and tokenization","Your own tenant key","Critical identifier policy","Email support"]},
+          {tier:"Sovereign",name:"Shield Sovereign",amount:"$45,000 to $75,000",period:"per year, per organization",featured:true,features:["Everything in Foundation","Your own protected terms dictionary","Append-only audit record","Setup and staff training","Quarterly review"]},
+          {tier:"On Your Hardware",name:"Shield On-Premises",amount:"Custom",period:"annual contract",featured:false,features:["Runs on hardware you own","Your Nation holds the key","Gateway in front of your AI tools","Implementation support","Multi-organization deployment"]},
         ].map((p,i)=>(
           <div className={`price-card${p.featured?" featured":""}`} key={i}>
             <div className="price-tier">{p.tier}</div>
@@ -375,9 +385,9 @@ export default function Shield(){
       <style>{CSS}</style>
       <div className="page">
         <header className="hero">
-          <div className="hero-badge"><div className="hero-dot" aria-hidden="true"/>TENANT-KEYED · HMAC-SHA-256 · LIVE</div>
+          <div className="hero-badge"><div className="hero-dot" aria-hidden="true"/>TENANT-KEYED · HMAC-SHA-256 · DEMO</div>
           <h1 className="hero-title">Sovereign<br/><span>Prompt Shield</span></h1>
-          <p className="hero-sub">The first AI data protection layer built for tribal governments. PII detection, tenant-keyed HMAC tokenization of cultural terms, and sovereign audit logging, owned by your Nation.</p>
+          <p className="hero-sub">An AI data protection layer built for tribal governments. It finds identifiers, replaces them and your protected terms with tokens made from a key that belongs to your Nation, and can keep an append-only record of every scan.</p>
           <div className="hero-by">Built by <strong>Sovereign Shield Technologies LLC</strong> · Matthew Culwell, Founder</div>
         </header>
         <nav className="tabs" aria-label="Product sections">
@@ -401,6 +411,7 @@ export default function Shield(){
         <footer className="footer">
           <div className="footer-name">Sovereign <span>Shield</span> Technologies LLC</div>
           <div className="footer-sub">Protecting Tribal Data Sovereignty · Project Chikasha AI</div>
+          <div className="footer-sub">An independent citizen-founded company. It does not represent or speak for any tribal nation.</div>
           <div className="footer-copy">© 2026 Sovereign Shield Technologies LLC · sovereignhealthcareos.com</div>
         </footer>
       </div>
