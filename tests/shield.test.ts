@@ -172,3 +172,80 @@ test("lower-case titles and an IP address at the end of a sentence are caught", 
   assert.equal(tokens(r.sanitized, "NAME").length, 1);
   assert.equal(tokens(r.sanitized, "IP").length, 1);
 });
+
+// ---------------------------------------------------------------------------
+// The second end: sealed vault and restore.
+
+import { runShieldWithPairs } from "../src/lib/shield/engine";
+import { generateRestoreKeyPair, isRestorePublicKey, openVault, restoreText, sealVault } from "../src/lib/shield/vault";
+
+const NOTE = "Patient Dana Example called 580-555-0142 about pashofa. Dana Example wants a call back.";
+const sealNote = async (publicJwk: JsonWebKey) => {
+  const { result, pairs } = await runShieldWithPairs(
+    NOTE,
+    { secret: SECRET_A, terms: TERMS, criticalPolicy: "tokenize" },
+    { knownNames: ["Dana Example"] },
+  );
+  return { result, pairs, vault: await sealVault(pairs, publicJwk) };
+};
+
+test("round trip: the tenant private key restores the exact original text", async () => {
+  const keys = await generateRestoreKeyPair();
+  const { result, vault } = await sealNote(keys.publicJwk);
+  assert.equal(result.action, "TOKENIZED");
+  assert.ok(!/Dana|580-555|pashofa/.test(result.sanitized || ""));
+  const opened = await openVault(vault, keys.privateKey);
+  const back = restoreText(result.sanitized || "", opened);
+  assert.equal(back.text, NOTE);
+  assert.equal(back.unknown, 0);
+  assert.ok(back.restored >= 3);
+});
+
+test("the vault shows no original value and a different key cannot open it", async () => {
+  const keys = await generateRestoreKeyPair();
+  const other = await generateRestoreKeyPair();
+  const { vault } = await sealNote(keys.publicJwk);
+  const wire = JSON.stringify(vault);
+  assert.ok(!/Dana|Example|580|pashofa/i.test(wire));
+  await assert.rejects(openVault(vault, other.privateKey));
+});
+
+test("a vault that was tampered with does not open", async () => {
+  const keys = await generateRestoreKeyPair();
+  const { vault } = await sealNote(keys.publicJwk);
+  const flipped = vault.data.slice(0, -4) + (vault.data.slice(-4) === "AAAA" ? "BBBB" : "AAAA");
+  await assert.rejects(openVault({ ...vault, data: flipped }, keys.privateKey));
+});
+
+test("restore puts values back inside a model's answer and leaves unknown tokens alone", async () => {
+  const keys = await generateRestoreKeyPair();
+  const { result, vault } = await sealNote(keys.publicJwk);
+  const nameToken = tokens(result.sanitized, "NAME")[0];
+  const answer = `Call ${nameToken} back today. Also see [NAME_0000000000000000].`;
+  const back = restoreText(answer, await openVault(vault, keys.privateKey));
+  assert.match(back.text, /^Call (Patient )?Dana Example back today\. Also see \[NAME_0000000000000000\]\.$/);
+  assert.equal(back.restored, 1);
+  assert.equal(back.unknown, 1);
+});
+
+test("the Shield refuses a private key and a weak key as the restore key", async () => {
+  const keys = await generateRestoreKeyPair();
+  assert.equal(isRestorePublicKey(keys.publicJwk), true);
+  assert.equal(isRestorePublicKey({ ...keys.publicJwk, d: "AAAA" }), false);
+  assert.equal(isRestorePublicKey({ kty: "RSA", n: "AQAB", e: "AQAB" }), false);
+  assert.equal(isRestorePublicKey({ kty: "oct", k: "AAAA" }), false);
+  await assert.rejects(sealVault([["[NAME_0000000000000000]", "x"]], { ...keys.publicJwk, d: "AAAA" }));
+});
+
+test("a blocked request yields no pairs, and runShield never returns pairs", async () => {
+  const blocked = await runShieldWithPairs("SSN 456-78-9012 for Dr. Sam Example", { secret: SECRET_A });
+  assert.equal(blocked.result.action, "BLOCKED");
+  assert.equal(blocked.pairs.length, 0);
+  const plain = await runShield(
+    NOTE,
+    { secret: SECRET_A, terms: TERMS, criticalPolicy: "tokenize" },
+    { knownNames: ["Dana Example"] },
+  );
+  assert.ok(!("pairs" in plain));
+  assert.ok(!JSON.stringify(plain).includes("Dana"));
+});

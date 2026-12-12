@@ -4,9 +4,13 @@ A data protection layer that sits in front of AI tools. It replaces the
 identifiers it detects, and the terms a community has chosen to protect, with
 tokens made from a key that belongs to that tenant.
 
-Version 3.0.0 is one Shield. It joins the detection, blocking and audit
+Version 3.0.0 made it one Shield. It joined the detection, blocking and audit
 record proven in CareIQ and CareCircle with the tenant-keyed tokens and
 protected terms dictionary from the standalone Shield.
+
+Version 3.1.0 adds the second end. The tenant owns a restore key pair. The
+Shield holds the public half and seals the way back with it. Only the tenant's
+private half can put original values back, and the Shield never sees it.
 
 ## What it does
 
@@ -22,8 +26,31 @@ protected terms dictionary from the standalone Shield.
    is replaced, by tenant policy. Everything else found is replaced with
    `[TYPE_<16 hex>]`, an HMAC-SHA-256 of the value keyed by the tenant secret.
 5. **Returns the tokenized text** with categories and counts. Never an original
-   value, never a value-to-token mapping.
-6. **Writes an audit row** when an audit store is configured.
+   value, never a readable value-to-token mapping.
+6. **Seals the way back.** The token-to-original pairs are encrypted under the
+   tenant's restore public key (AES-256-GCM, key wrapped with RSA-OAEP) and
+   returned as `vault`. The Shield cannot open it.
+7. **Writes an audit row** when an audit store is configured.
+
+## The second end: restore
+
+Restoring runs on the tenant's side, where the private key lives. It is a
+library call, not a Shield route, because the Shield must never hold that key.
+
+```ts
+import { openVault, restoreText } from "@/lib/shield/vault";
+
+const pairs = await openVault(scan.vault, tenantPrivateKey);
+const { text } = restoreText(answerFromTheModel, pairs);
+```
+
+- A real tenant's public key comes only from `restorePublicKey` in its tenant
+  record. A key that carries any private part is refused.
+- A demo tenant may send a public key made in the visitor's browser. The demo
+  page does this: the private key is non-exportable, lives in page memory and
+  is gone when the page closes.
+- A blocked request seals nothing.
+- A token restores to the text as first written in that scan.
 
 ## What it does not do
 
@@ -37,6 +64,12 @@ protected terms dictionary from the standalone Shield.
 - It does not send anything to an AI model. The caller does that with the
   tokenized text.
 - It has no rate limiter of its own. Put it behind one.
+- It does not log restores. A restore happens on the tenant's side with the
+  tenant's key, where the Shield cannot see it. Logging and approval rules for
+  restores belong in the tenant's own app or node, and are not built here.
+- It does not store vaults. The caller keeps the vault with the tokenized
+  text. Lose the vault or the private key and those tokens cannot be turned
+  back.
 
 ## API
 
@@ -56,7 +89,9 @@ Response:
   "terms": [{ "token": "[SOVEREIGN_…]", "count": 1 }],
   "riskLevel": "HIGH",
   "audit": "not_configured",
-  "shieldVersion": "3.0.0"
+  "restore": "sealed",
+  "vault": { "v": 1, "alg": "RSA-OAEP-256+A256GCM", "keyId": "…", "wrappedKey": "…", "iv": "…", "data": "…", "count": 2 },
+  "shieldVersion": "3.1.0"
 }
 ```
 
