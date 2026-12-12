@@ -44,6 +44,39 @@ const pairs = await openVault(scan.vault, tenantPrivateKey);
 const { text } = restoreText(answerFromTheModel, pairs);
 ```
 
+### The tenant makes its own keys
+
+The Shield never makes a tenant's keys. The tenant does, on its own computer:
+
+```
+node scripts/make-tenant-keys.mjs --tenant example-tenant --out ./my-shield-keys
+```
+
+It needs Node 20 or later and nothing else, makes no network calls, and
+prints no secret. It writes three files:
+
+| File | What it is | Where it goes |
+| --- | --- | --- |
+| `KEEP-PRIVATE.restore-key.json` | The key. Only this opens a vault. | Stays with the tenant. Never sent anywhere. |
+| `KEEP-ON-NODE.tenant-record.json` | Tokenizing secret, API key and the lock, as a ready tenant record. | The `SHIELD_TENANTS` setting of a Shield the tenant runs on its own hardware. |
+| `SHARE.restore-lock.json` | The lock only. Seals, cannot open. | Whoever hosts a Shield for the tenant. |
+
+To restore on the tenant's side with the saved key:
+
+```ts
+import { importRestorePrivateKey, openVault, restoreText } from "@/lib/shield/vault";
+
+const key = await importRestorePrivateKey(savedFile.privateKey);
+const { text } = restoreText(answerFromTheModel, await openVault(scan.vault, key));
+```
+
+One limit to be plain about. Whoever runs a Shield has to hold the tokenizing
+secret, because the Shield uses it on every request. So the tenant holds that
+secret only when the Shield runs on the tenant's own hardware. A hosted Shield
+can be given the tenant's lock without risk, but its tokenizing secret is held
+by the host. Holding that secret does not open a vault. It does let the holder
+test a guess, by tokenizing a value and seeing whether the token matches.
+
 - A real tenant's public key comes only from `restorePublicKey` in its tenant
   record. A key that carries any private part is refused.
 - A demo tenant may send a public key made in the visitor's browser. The demo

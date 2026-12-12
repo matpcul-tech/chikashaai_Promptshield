@@ -7,7 +7,8 @@
     "build": "next build",
     "start": "next start",
     "test": "tsx --test tests/*.test.ts",
-    "typecheck": "tsc --noEmit"
+    "typecheck": "tsc --noEmit",
+    "make-keys": "node scripts/make-tenant-keys.mjs"
   },
   "dependencies": {
     "next": "^14.2.35",
