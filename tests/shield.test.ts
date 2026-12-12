@@ -249,3 +249,59 @@ test("a blocked request yields no pairs, and runShield never returns pairs", asy
   assert.ok(!("pairs" in plain));
   assert.ok(!JSON.stringify(plain).includes("Dana"));
 });
+
+// ---------------------------------------------------------------------------
+// The tenant key maker.
+
+import { execFileSync } from "node:child_process";
+import { mkdtempSync, readFileSync, readdirSync, rmSync, statSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { importRestorePrivateKey, restoreKeyId } from "../src/lib/shield/vault";
+
+const KEY_MAKER = join(__dirname, "..", "scripts", "make-tenant-keys.mjs");
+
+test("keys a tenant makes itself work with the Shield, and no secret is printed", async () => {
+  const base = mkdtempSync(join(tmpdir(), "shield-keys-"));
+  const out = join(base, "keys");
+  try {
+    const printed = execFileSync("node", [KEY_MAKER, "--tenant", "example-tenant", "--out", out], { encoding: "utf8" });
+    assert.deepEqual(readdirSync(out).sort(), [
+      "KEEP-ON-NODE.tenant-record.json", "KEEP-PRIVATE.restore-key.json", "SHARE.restore-lock.json",
+    ]);
+    const priv = JSON.parse(readFileSync(join(out, "KEEP-PRIVATE.restore-key.json"), "utf8"));
+    const node = JSON.parse(readFileSync(join(out, "KEEP-ON-NODE.tenant-record.json"), "utf8"));
+    const share = JSON.parse(readFileSync(join(out, "SHARE.restore-lock.json"), "utf8"));
+
+    // The shared file is a lock only, and the Shield accepts it.
+    assert.equal(isRestorePublicKey(share.restorePublicKey), true);
+    assert.ok(!("d" in share.restorePublicKey));
+    assert.ok(!JSON.stringify(share).includes(priv.privateKey.d));
+    assert.equal(await restoreKeyId(share.restorePublicKey), share.keyId);
+
+    // Nothing secret reached the terminal.
+    const record = node["example-tenant"];
+    for (const secret of [priv.privateKey.d, record.secret, record.key]) assert.ok(!printed.includes(secret));
+
+    // Private files are readable by the owner only.
+    assert.equal(statSync(join(out, "KEEP-PRIVATE.restore-key.json")).mode & 0o077, 0);
+    assert.equal(statSync(join(out, "KEEP-ON-NODE.tenant-record.json")).mode & 0o077, 0);
+
+    // The node record is a working tenant record, and the round trip closes.
+    const tenants = loadTenants(JSON.stringify(node));
+    const auth = await authenticateTenant(tenants, "example-tenant", `Bearer ${record.key}`);
+    assert.equal(auth.ok, true);
+    const { result, pairs } = await runShieldWithPairs(
+      "Dr. Dana Example called 580-555-0142.",
+      { secret: record.secret, criticalPolicy: "tokenize" },
+    );
+    const vault = await sealVault(pairs, record.restorePublicKey);
+    const key = await importRestorePrivateKey(priv.privateKey);
+    assert.equal(restoreText(result.sanitized || "", await openVault(vault, key)).text, "Dr. Dana Example called 580-555-0142.");
+
+    // It refuses to write over an existing folder.
+    assert.throws(() => execFileSync("node", [KEY_MAKER, "--tenant", "example-tenant", "--out", out], { stdio: "pipe" }));
+  } finally {
+    rmSync(base, { recursive: true, force: true });
+  }
+});

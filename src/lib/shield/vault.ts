@@ -91,6 +91,17 @@ export async function generateRestoreKeyPair(): Promise<{ publicJwk: JsonWebKey;
   return { publicJwk: { kty: "RSA", n: full.n, e: full.e }, privateKey: pair.privateKey };
 }
 
+/**
+ * Tenant side. Load a private key the tenant made and saved itself, for
+ * example with scripts/make-tenant-keys.mjs. The loaded key cannot be
+ * exported again from the running program.
+ */
+export async function importRestorePrivateKey(jwk: JsonWebKey): Promise<CryptoKey> {
+  if (!jwk || jwk.kty !== "RSA" || typeof jwk.d !== "string") throw new Error("Not a restore private key");
+  const { kty, n, e, d, p, q, dp, dq, qi } = jwk;
+  return crypto.subtle.importKey("jwk", { kty, n, e, d, p, q, dp, dq, qi }, RSA_PARAMS, false, ["decrypt"]);
+}
+
 /** Shield side. Seal the pairs so that only the holder of the private key can read them. */
 export async function sealVault(pairs: RestorePair[], publicJwk: JsonWebKey): Promise<RestoreVault> {
   if (!isRestorePublicKey(publicJwk)) throw new Error("Restore public key is missing or not acceptable");
